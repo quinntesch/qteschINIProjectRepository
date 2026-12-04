@@ -1,0 +1,70 @@
+import json
+import tempfile
+import os
+import numpy as np
+import pandas as pd
+import lightgbm as lgb
+import streamlit as st
+from extract_flows import extract_pcap_flows
+
+st.set_page_config(page_title="Pi 5 VPN Traffic IDS", layout="wide")
+st.title("Raspberry Pi 5 — VPN vs. Non-VPN Traffic IDS")
+
+@st.cache_resource
+def load_artifacts():
+    booster = lgb.Booster(model_file="vpn_lgbm_model.txt")
+    with open("feature_columns.json", "r") as f:
+        feature_cols = json.load(f)
+    return booster, feature_cols
+
+booster, feature_cols = load_artifacts()
+
+uploaded = st.file_uploader("Upload a PCAP or PCAPNG capture", type=["pcap", "pcapng"])
+
+if uploaded is not None:
+    suffix = os.path.splitext(uploaded.name)[1]
+    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+        tmp.write(uploaded.read())
+        tmp_path = tmp.name
+
+    try:
+        with st.spinner("Extracting network flows and running LightGBM inference..."):
+            df = extract_pcap_flows(tmp_path)
+
+        if df.empty:
+            st.warning("No IPv4 TCP/UDP flows found in the uploaded capture.")
+        else:
+            X = df.reindex(columns=feature_cols, fill_value=0)
+            X = X.replace([np.inf, -np.inf], np.nan).fillna(0)
+
+            probs = booster.predict(X)
+            df["VPN_Probability"] = np.round(probs, 4)
+            df["Classification"] = np.where(probs >= 0.5, "VPN", "Non-VPN")
+
+            vpn_count = int((df["Classification"] == "VPN").sum())
+            nonvpn_count = int((df["Classification"] == "Non-VPN").sum())
+
+            c1, c2, c3 = st.columns(3)
+            c1.metric("Total Flows Analyzed", len(df))
+            c2.metric("VPN Flows Detected", vpn_count)
+            c3.metric("Non-VPN Flows Detected", nonvpn_count)
+
+            st.subheader("Top Flagged Flows")
+            display_cols = [
+                "src_ip", "dst_ip", "src_port", "dst_port", "protocol",
+                "tot_fwd_pkts", "tot_bwd_pkts", "Classification", "VPN_Probability"
+            ]
+            st.dataframe(
+                df.sort_values("VPN_Probability", ascending=False)[display_cols],
+                use_container_width=True
+            )
+
+            st.download_button(
+                "Download Full Predictions (CSV)",
+                df.to_csv(index=False),
+                file_name=f"{os.path.splitext(uploaded.name)[0]}_predictions.csv",
+                mime="text/csv"
+            )
+    finally:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
