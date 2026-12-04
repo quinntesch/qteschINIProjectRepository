@@ -1,0 +1,24 @@
+import glob
+import os
+from extract_flows import extract_pcap_flows
+
+INPUT_DIR = os.path.expanduser("~/Desktop/INI Finished/dataset")
+OUTPUT_DIR = os.path.expanduser("~/flows")
+os.makedirs(OUTPUT_DIR, exist_ok=True)
+
+for pcap_file in glob.glob(os.path.join(INPUT_DIR, "*.pcap*")):
+    base_name = os.path.splitext(os.path.basename(pcap_file))[0]
+    out_csv = os.path.join(OUTPUT_DIR, f"{base_name}.csv")
+    df = extract_pcap_flows(pcap_file)
+    df.to_csv(out_csv, index=False)
+    print(f"Converted {os.path.basename(pcap_file)} -> {out_csv} ({len(df)} flows)")
+
+mkdir -p ~/flows/vpn ~/flows/non_vpn
+
+for f in ~/dataset/vpn/*.pcap; do
+    cicflowmeter -f "$f" -c ~/flows/vpn/"$(basename "${f%.*}").csv"
+done
+
+for f in ~/dataset/non_vpn/*.pcap; do
+    cicflowmeter -f "$f" -c ~/flows/non_vpn/"$(basename "${f%.*}").csv"
+done
