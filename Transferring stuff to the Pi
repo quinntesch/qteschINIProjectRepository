@@ -1,0 +1,6 @@
+scp ~/vpn_lgbm_model.txt ~/feature_columns.json ~/extract_flows.py qtesch@10.0.0.237:~/vpn-ids-pi/
+
+ssh qtesch@10.0.0.237
+cd ~/vpn-ids-pi
+source venv/bin/activate
+streamlit run app.py --server.address 0.0.0.0 --server.port 8501 --server.headless true --server.maxUploadSize 1024
