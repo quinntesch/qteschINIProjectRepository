@@ -1,0 +1,94 @@
+import glob
+import json
+import os
+import numpy as np
+import pandas as pd
+import lightgbm as lgb
+from sklearn.metrics import classification_report, confusion_matrix, roc_auc_score
+from extract_flows import extract_pcap_flows
+
+BASE_DIR = "/Users/quinntesch/Desktop/INI Finished"
+
+def add_ratios_if_missing(df):
+    df = df.copy()
+    if "bytes_per_pkt" not in df.columns:
+        tot_pkts = (df["tot_fwd_pkts"] + df["tot_bwd_pkts"]).replace(0, 1)
+        tot_bytes = df["totlen_fwd_pkts"] + df["totlen_bwd_pkts"]
+        df["bytes_per_pkt"] = tot_bytes / tot_pkts
+        df["fwd_bwd_byte_ratio"] = df["totlen_bwd_pkts"] / (df["totlen_fwd_pkts"] + 1.0)
+        df["iat_cv"] = df["flow_iat_std"] / (df["flow_iat_mean"] + 1e-6)
+        df["pkt_len_cv"] = df["pkt_len_std"] / (df["pkt_len_mean"] + 1e-6)
+    return df
+
+def load_non_empty_csvs(pattern, label):
+    dfs = []
+    for f in glob.glob(os.path.expanduser(pattern)):
+        if os.path.getsize(f) > 0:
+            try:
+                d = pd.read_csv(f)
+                if not d.empty:
+                    d["label"] = label
+                    dfs.append(d)
+            except pd.errors.EmptyDataError:
+                pass
+    return pd.concat(dfs, ignore_index=True)
+
+# 1. Training Set: ISCX2016 training CSVs + Personal Session 1
+iscx_vpn = load_non_empty_csvs("~/flows/vpn/*.csv", 1)
+iscx_nonvpn = load_non_empty_csvs("~/flows/non_vpn/*.csv", 0)
+iscx_train = pd.concat([iscx_vpn, iscx_nonvpn], ignore_index=True)
+iscx_train["sample_weight"] = 1.0
+
+s1_vpn = extract_pcap_flows(f"{BASE_DIR}/my_vpn.pcap")
+s1_vpn["label"] = 1
+s1_nonvpn = extract_pcap_flows(f"{BASE_DIR}/my_nonvpn.pcap")
+s1_nonvpn["label"] = 0
+s1_train = pd.concat([s1_vpn, s1_nonvpn], ignore_index=True)
+s1_train["sample_weight"] = 15.0
+
+train_df = add_ratios_if_missing(pd.concat([iscx_train, s1_train], ignore_index=True))
+
+drop_cols = [
+    "src_ip", "dst_ip", "src_port", "dst_port", "timestamp", "label", "sample_weight",
+    "flow_byts_s", "flow_pkts_s", "fwd_pkts_s", "bwd_pkts_s"
+]
+feature_cols = [
+    c for c in train_df.columns
+    if c not in drop_cols and pd.api.types.is_numeric_dtype(train_df[c])
+]
+
+X_train = train_df[feature_cols].replace([np.inf, -np.inf], np.nan).fillna(0)
+y_train = train_df["label"]
+
+model = lgb.LGBMClassifier(
+    n_estimators=300,
+    learning_rate=0.05,
+    num_leaves=31,
+    class_weight="balanced",
+    random_state=42,
+    n_jobs=-1,
+    verbose=-1
+)
+model.fit(X_train, y_train, sample_weight=train_df["sample_weight"])
+
+def evaluate(name, vpn_file, nonvpn_file):
+    v = extract_pcap_flows(vpn_file)
+    v["label"] = 1
+    nv = extract_pcap_flows(nonvpn_file)
+    nv["label"] = 0
+    df = add_ratios_if_missing(pd.concat([v, nv], ignore_index=True))
+    X = df.reindex(columns=feature_cols, fill_value=0).replace([np.inf, -np.inf], np.nan).fillna(0)
+    preds = model.predict(X)
+    probs = model.predict_proba(X)[:, 1]
+    print(f"\n=== {name} Confusion Matrix ===")
+    print(confusion_matrix(df["label"], preds))
+    print(classification_report(df["label"], preds, target_names=["Non-VPN", "VPN"]))
+    print(f"{name} ROC-AUC: {roc_auc_score(df['label'], probs):.4f}")
+
+# Evaluate on BOTH strictly held-out test sets
+evaluate("Held-Out ISCX (2016)", f"{BASE_DIR}/heldout/vpn_email2a.pcap", f"{BASE_DIR}/heldout/email1a.pcap")
+evaluate("Unseen Live Session 2 (2026)", f"{BASE_DIR}/my_vpn_test2.pcap", f"{BASE_DIR}/my_nonvpn_test2.pcap")
+
+model.booster_.save_model(os.path.expanduser("~/vpn_lgbm_model.txt"))
+with open(os.path.expanduser("~/feature_columns.json"), "w") as f:
+    json.dump(feature_cols, f)
