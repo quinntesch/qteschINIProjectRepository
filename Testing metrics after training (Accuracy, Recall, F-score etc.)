@@ -1,0 +1,46 @@
+import json
+import os
+import numpy as np
+import pandas as pd
+import lightgbm as lgb
+from sklearn.metrics import classification_report, confusion_matrix, roc_auc_score
+from extract_flows import extract_pcap_flows
+
+BASE_DIR = "/Users/quinntesch/Desktop/INI Finished"
+
+booster = lgb.Booster(model_file=os.path.expanduser("~/vpn_lgbm_model.txt"))
+cols = json.load(open(os.path.expanduser("~/feature_columns.json")))
+
+def score_dataset(title, vpn_path, nonvpn_path):
+    vpn_df = extract_pcap_flows(vpn_path)
+    vpn_df["true_label"] = 1
+
+    nonvpn_df = extract_pcap_flows(nonvpn_path)
+    nonvpn_df["true_label"] = 0
+
+    test_df = pd.concat([vpn_df, nonvpn_df], ignore_index=True)
+    X = test_df.reindex(columns=cols, fill_value=0).replace([np.inf, -np.inf], np.nan).fillna(0)
+
+    probs = booster.predict(X)
+    preds = (probs >= 0.5).astype(int)
+    auc = roc_auc_score(test_df["true_label"], probs)
+
+    print(f"=== {title} Confusion Matrix ===")
+    print(confusion_matrix(test_df["true_label"], preds))
+    print(f"\n=== {title} Classification Report ===")
+    print(classification_report(test_df["true_label"], preds, target_names=["Non-VPN", "VPN"]))
+    print(f"ROC-AUC: {auc:.4f}\n")
+
+# 1. Held-out ISCXVPN2016 evaluation
+score_dataset(
+    "Held-Out ISCX (2016)",
+    f"{BASE_DIR}/heldout/vpn_email2a.pcap",
+    f"{BASE_DIR}/heldout/email1a.pcap"
+)
+
+# 2. Unseen Personal Live Capture (Session 2) evaluation
+score_dataset(
+    "Unseen Personal Session 2 (2026)",
+    f"{BASE_DIR}/my_vpn_test2.pcap",
+    f"{BASE_DIR}/my_nonvpn_test2.pcap"
+)
