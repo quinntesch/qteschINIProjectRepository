@@ -1,0 +1,16 @@
+LightGBM
+Scikit-learn (only used offline and on the mac)
+Scapy
+Pandas
+NumPy
+Streamlit
+json
+os
+glob
+tempfile
+tcpdump
+mergecap
+cicflowmeter
+venv
+ssh
+brew
